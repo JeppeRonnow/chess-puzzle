@@ -204,8 +204,7 @@ export function usePuzzleEngine(fen: string, movesUci: string) {
       const isLegal = pieceMoves.some(m => (m as any).to === toSq);
       
       if (!isLegal) {
-        setSelectedSquare(null);
-        setLegalMoves([]);
+        // Illegal drop: piece snaps back, keep it selected so the user can try again.
         return false;
       }
 

@@ -211,6 +211,8 @@ export default function PuzzleScreen() {
             fen={fen}
             theme="candy"
             flip={isUserBlack}
+            playerColor={isUserBlack ? 'b' : 'w'}
+            interactive={status === 'playing'}
             lastMove={lastMoveCoords}
             selected={selectedSquare}
             legalSquares={legalMoves}
@@ -518,7 +520,7 @@ const styles = StyleSheet.create({
   },
   // Modal Styles
   modalOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(26, 23, 48, 0.4)',
     justifyContent: 'flex-end',
     zIndex: 100,
