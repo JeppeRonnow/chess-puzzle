@@ -1,6 +1,6 @@
 import { StyleSheet, Text, View, SafeAreaView, Platform, ScrollView, Image, Pressable } from 'react-native';
 import { router } from 'expo-router';
-import { AnimatedButton } from '@/components/AnimatedButton';
+import { AnimatedButton, usePressScale } from '@/components/AnimatedButton';
 import { StatusBar } from 'expo-status-bar';
 import Animated, {
   useAnimatedStyle,
@@ -8,10 +8,12 @@ import Animated, {
   withRepeat,
   withTiming,
   withSequence,
-  withSpring,
   Easing
 } from 'react-native-reanimated';
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
+import { Chess } from 'chess.js';
+import ChessBoard from '@/components/ChessBoard';
+import { LEVELS, LEVEL_IDS, dailyPuzzle } from '@/constants/levels';
 
 const V3 = {
   bg: '#f4f1ea', 
@@ -25,32 +27,17 @@ const V3 = {
   primary: '#14b8a6',
 };
 
-function LevelCardButton({ emoji, title, range, shadowColor, onPress }: any) {
-  const isPressed = useSharedValue(false);
-  const isHovered = useSharedValue(false);
-
-  const animatedStyle = useAnimatedStyle(() => {
-    const active = isPressed.value || isHovered.value;
-    return {
-      transform: [
-        { translateY: withSpring(active ? 4 : 0, { mass: 0.5, damping: 10, stiffness: 200 }) },
-        { scale: withSpring(active ? 0.98 : 1, { mass: 0.5, damping: 10, stiffness: 200 }) },
-      ],
-      boxShadow: active ? `0px 0px 0px ${shadowColor}` : `0px 4px 0px ${shadowColor}`,
-    } as any;
-  });
+function LevelCardButton({ emoji, title, range, onPress }: any) {
+  const press = usePressScale(0.97);
 
   return (
     <Pressable
       onPress={onPress}
-      onPressIn={() => (isPressed.value = true)}
-      onPressOut={() => (isPressed.value = false)}
-      // @ts-ignore
-      onHoverIn={() => (isHovered.value = true)}
-      onHoverOut={() => (isHovered.value = false)}
+      onPressIn={press.onPressIn}
+      onPressOut={press.onPressOut}
       style={styles.levelCardWrapper}
     >
-      <Animated.View style={[styles.levelCard, animatedStyle]}>
+      <Animated.View style={[styles.levelCard, press.style]}>
         <Text style={styles.levelEmoji}>{emoji}</Text>
         <Text style={styles.levelTitle}>{title}</Text>
         <Text style={styles.levelRange}>{range}</Text>
@@ -77,16 +64,30 @@ function PulsingBoard() {
     transform: [{ rotate: '-4deg' }, { scale: scale.value }],
   }));
 
+  // Show today's puzzle as the player will see it: after the opponent's first move.
+  const preview = useMemo(() => {
+    const puzzle = dailyPuzzle();
+    const game = new Chess(puzzle.fen);
+    const first = puzzle.moves.split(' ')[0];
+    game.move({ from: first.slice(0, 2), to: first.slice(2, 4), promotion: first[4] || 'q' });
+    return { fen: game.fen(), flip: game.turn() === 'b' };
+  }, []);
+
   return (
     <Animated.View style={[styles.boardContainer, animatedStyle]}>
-      <Image 
-        source={require('@/assets/images/dailypuzzelimage.png')} 
-        style={styles.boardImage}
-        resizeMode="cover"
+      <ChessBoard
+        fen={preview.fen}
+        flip={preview.flip}
+        size={BOARD_PREVIEW_SIZE}
+        interactive={false}
+        showCoords={false}
+        pieceShadow={false}
       />
     </Animated.View>
   );
 }
+
+const BOARD_PREVIEW_SIZE = 116;
 
 export default function HomeScreen() {
   return (
@@ -128,9 +129,8 @@ export default function HomeScreen() {
                 
                 <AnimatedButton 
                   title="Play ➔" 
-                  onPress={() => router.push('/puzzle')} 
+                  onPress={() => router.push({ pathname: '/puzzle', params: { mode: 'daily' } })} 
                   color={V3.yellow}
-                  shadowColor="rgba(26,23,48,0.2)"
                   style={styles.playButton}
                 />
               </View>
@@ -145,31 +145,15 @@ export default function HomeScreen() {
         <View style={styles.levelSection}>
           <Text style={styles.sectionTitle}>Pick your level</Text>
           <View style={styles.levelGrid}>
-            
-            <LevelCardButton 
-              emoji="🐣" title="Beginner" range="800–1200" 
-              shadowColor="rgba(247, 201, 72, 0.4)" 
-              onPress={() => router.push('/puzzle')} 
-            />
-
-            <LevelCardButton 
-              emoji="🚀" title="Intermediate" range="1200–1600" 
-              shadowColor="rgba(20, 184, 166, 0.4)" 
-              onPress={() => router.push('/puzzle')} 
-            />
-
-            <LevelCardButton 
-              emoji="🔥" title="Advanced" range="1600–2000" 
-              shadowColor="rgba(249, 120, 73, 0.4)" 
-              onPress={() => router.push('/puzzle')} 
-            />
-
-            <LevelCardButton 
-              emoji="💎" title="Expert" range="2000+" 
-              shadowColor="rgba(99, 102, 241, 0.4)" 
-              onPress={() => router.push('/puzzle')} 
-            />
-
+            {LEVEL_IDS.map(level => (
+              <LevelCardButton
+                key={level}
+                emoji={LEVELS[level].emoji}
+                title={LEVELS[level].title}
+                range={LEVELS[level].range}
+                onPress={() => router.push({ pathname: '/puzzle', params: { level } })}
+              />
+            ))}
           </View>
         </View>
 
@@ -257,11 +241,8 @@ const styles = StyleSheet.create({
     backgroundColor: V3.primary,
     borderRadius: 24,
     padding: 20,
-    shadowColor: 'rgba(26,23,48,0.25)',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
-    elevation: 6,
+    // Soft teal glow under the card instead of a hard edge.
+    boxShadow: '0px 2px 4px rgba(20,120,110,0.12), 0px 14px 28px -10px rgba(20,184,166,0.55)',
     position: 'relative',
     overflow: 'hidden',
   },
@@ -322,10 +303,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: 2,
     borderColor: 'rgba(255,255,255,0.3)',
-    shadowColor: 'rgba(26,23,48,0.3)',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
+    boxShadow: '0px 6px 14px rgba(10,60,55,0.28)',
     overflow: 'hidden',
   },
   boardImage: {

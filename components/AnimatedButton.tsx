@@ -6,11 +6,23 @@ import Animated, {
   withSpring,
 } from 'react-native-reanimated';
 
+const PRESS_SPRING = { mass: 0.4, damping: 14, stiffness: 320 };
+
+/** Soft "squish" press feedback shared by every tappable surface. */
+export function usePressScale(pressedScale = 0.96) {
+  const scale = useSharedValue(1);
+  const style = useAnimatedStyle(() => ({ transform: [{ scale: scale.get() }] }));
+  return {
+    style,
+    onPressIn: () => scale.set(withSpring(pressedScale, PRESS_SPRING)),
+    onPressOut: () => scale.set(withSpring(1, PRESS_SPRING)),
+  };
+}
+
 interface AnimatedButtonProps {
   onPress: () => void;
   title?: string;
   color?: string;
-  shadowColor?: string;
   textColor?: string;
   style?: StyleProp<ViewStyle>;
   borderRadius?: number;
@@ -21,37 +33,16 @@ export function AnimatedButton({
   onPress,
   title,
   color = '#f7c948',
-  shadowColor = 'rgba(26,23,48,0.15)',
   textColor = '#1a1f2e',
   style,
   borderRadius = 999,
   children,
 }: AnimatedButtonProps) {
-  const isHovered = useSharedValue(false);
-  const isPressed = useSharedValue(false);
-
-  const animatedStyle = useAnimatedStyle(() => {
-    const active = isPressed.value || isHovered.value;
-    return {
-      transform: [
-        { translateY: withSpring(active ? 4 : 0, { mass: 0.5, damping: 10, stiffness: 200 }) },
-        { scale: withSpring(active ? 0.98 : 1, { mass: 0.5, damping: 10, stiffness: 200 }) },
-      ],
-      boxShadow: active ? `0px 0px 0px ${shadowColor}` : `0px 4px 0px ${shadowColor}`,
-    } as any;
-  });
+  const press = usePressScale();
 
   return (
-    <Pressable
-      onPress={onPress}
-      onPressIn={() => (isPressed.value = true)}
-      onPressOut={() => (isPressed.value = false)}
-      // @ts-ignore
-      onHoverIn={() => (isHovered.value = true)}
-      onHoverOut={() => (isHovered.value = false)}
-      style={style}
-    >
-      <Animated.View style={[styles.button, { backgroundColor: color, borderRadius }, animatedStyle]}>
+    <Pressable onPress={onPress} onPressIn={press.onPressIn} onPressOut={press.onPressOut} style={style}>
+      <Animated.View style={[styles.button, { backgroundColor: color, borderRadius }, press.style]}>
         {children ? children : <Text style={[styles.text, { color: textColor }]}>{title}</Text>}
       </Animated.View>
     </Pressable>
