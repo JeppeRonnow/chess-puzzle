@@ -11,10 +11,13 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withDelay,
+  withRepeat,
+  withSequence,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
+import { FONTS } from '@/constants/fonts';
 
 const PIECE_IMAGES: Record<string, any> = {
   K: require('@/assets/pieces/king-w.svg'),
@@ -61,9 +64,40 @@ function parseFenBoard(fen: string) {
   });
 }
 
-const BOARD_THEMES: Record<string, any> = {
-  candy: { l: '#ffe8f0', d: '#ff7ab0', lm: '#fff0a0', dm: '#ffc85a', hint: '#4a7bff', error: '#ff5a5a' },
+type BoardTheme = {
+  light: string; dark: string;
+  /** Last-move squares (light / dark). */
+  lastLight: string; lastDark: string;
+  /** Selected-piece square overlay. */
+  select: string;
+  /** Legal-move dots and capture corners. */
+  dot: string;
+  /** Hint ring and arrow. */
+  hint: string;
+  error: string;
 };
+
+export const BOARD_THEMES = {
+  // Muted sage and cream: calm, classic, and sits well next to the app's violet and beige.
+  sage: {
+    light: '#eceed6', dark: '#86a571', lastLight: '#f4f08a', lastDark: '#c3c955',
+    select: 'rgba(250, 232, 90, 0.55)', dot: 'rgba(28, 45, 25, 0.22)', hint: '#f97849', error: '#ff5a5a',
+  },
+  wood: {
+    light: '#f0dcbc', dark: '#b88b62', lastLight: '#f3e78a', lastDark: '#d2b352',
+    select: 'rgba(250, 232, 90, 0.5)', dot: 'rgba(45, 28, 10, 0.22)', hint: '#14b8a6', error: '#ff5a5a',
+  },
+  slate: {
+    light: '#e6ebf0', dark: '#8597ac', lastLight: '#f1ec98', lastDark: '#b8b56a',
+    select: 'rgba(250, 232, 90, 0.5)', dot: 'rgba(15, 25, 40, 0.22)', hint: '#f97849', error: '#ff5a5a',
+  },
+  candy: {
+    light: '#ffe8f0', dark: '#ff7ab0', lastLight: '#fff0a0', lastDark: '#ffc85a',
+    select: 'rgba(74, 123, 255, 0.5)', dot: 'rgba(74, 123, 255, 0.5)', hint: '#4a7bff', error: '#ff5a5a',
+  },
+} satisfies Record<string, BoardTheme>;
+
+export type BoardThemeName = keyof typeof BOARD_THEMES;
 
 // ---------------------------------------------------------------------------
 // Piece tracking: give every piece a stable id across FEN changes so it can
@@ -141,7 +175,7 @@ function useTrackedPieces(grid: (string | null)[][], fen: string) {
 
 interface ChessBoardProps {
   fen?: string;
-  theme?: string;
+  theme?: BoardThemeName;
   size?: number;
   flip?: boolean;
   lastMove?: [[number, number], [number, number]] | null;
@@ -282,15 +316,89 @@ function LegalMarker({ visIdx, sq, capture, color }: { visIdx: number; sq: numbe
           <Path
             d={`M0 0 h${sq} v${sq} h${-sq} Z M${sq / 2} 0 a${sq / 2} ${sq / 2} 0 1 0 0 ${sq} a${sq / 2} ${sq / 2} 0 1 0 0 ${-sq} Z`}
             fill={color}
-            opacity={0.4}
             fillRule="evenodd"
           />
         </Svg>
       ) : (
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-          <View style={{ width: sq * 0.32, height: sq * 0.32, borderRadius: sq, backgroundColor: color, opacity: 0.5 }} />
+          <View style={{ width: sq * 0.32, height: sq * 0.32, borderRadius: sq, backgroundColor: color }} />
         </View>
       )}
+    </Animated.View>
+  );
+}
+
+/** Soft glow with a gently pulsing ring around the piece the hint points at. */
+function HintSquare({ visIdx, sq, color }: { visIdx: number; sq: number; color: string }) {
+  const appear = useSharedValue(0);
+  const pulse = useSharedValue(0);
+  useEffect(() => {
+    appear.set(withTiming(1, { duration: 220, easing: Easing.out(Easing.cubic) }));
+    pulse.set(withRepeat(withSequence(
+      withTiming(1, { duration: 900, easing: Easing.inOut(Easing.sin) }),
+      withTiming(0, { duration: 900, easing: Easing.inOut(Easing.sin) }),
+    ), -1));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const glow = useAnimatedStyle(() => ({ opacity: appear.get() }));
+  const ring = useAnimatedStyle(() => ({
+    opacity: appear.get() * (0.55 + 0.45 * pulse.get()),
+    transform: [{ scale: 0.94 + 0.04 * pulse.get() }],
+  }));
+  const inset = sq * 0.06;
+  return (
+    <View pointerEvents="none" style={{ position: 'absolute', left: (visIdx & 7) * sq, top: (visIdx >> 3) * sq, width: sq, height: sq }}>
+      <Animated.View style={[{ position: 'absolute', inset: 0, backgroundColor: color + '2e' }, glow]} />
+      <Animated.View
+        style={[{
+          position: 'absolute', left: inset, top: inset, right: inset, bottom: inset,
+          borderWidth: Math.max(2.5, sq * 0.07), borderColor: color, borderRadius: sq * 0.16,
+        }, ring]}
+      />
+    </View>
+  );
+}
+
+/** Arrow from the hinted piece to its target. Knight moves get an L-shaped arrow. */
+function HintArrow({ from, to, sq, size, color }: {
+  from: [number, number]; to: [number, number]; sq: number; size: number; color: string;
+}) {
+  const appear = useSharedValue(0);
+  useEffect(() => {
+    appear.set(withTiming(1, { duration: 220, easing: Easing.out(Easing.cubic) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const style = useAnimatedStyle(() => ({ opacity: appear.get() }));
+
+  const center = ([r, c]: [number, number]) => [c * sq + sq / 2, r * sq + sq / 2];
+  const [x1, y1] = center(from);
+  const [x2, y2] = center(to);
+  const dr = Math.abs(to[0] - from[0]);
+  const dc = Math.abs(to[1] - from[1]);
+  const isKnight = (dr === 1 && dc === 2) || (dr === 2 && dc === 1);
+  // Knights: go along the long leg first, then turn.
+  const points = isKnight ? [[x1, y1], dr > dc ? [x1, y2] : [x2, y1], [x2, y2]] : [[x1, y1], [x2, y2]];
+
+  const [px, py] = points[points.length - 2];
+  const len = Math.hypot(x2 - px, y2 - py);
+  const ux = (x2 - px) / len, uy = (y2 - py) / len;
+  const headLen = sq * 0.42;
+  const headHalf = sq * 0.25;
+  // The shaft stops where the head begins; the tip lands just short of the target's center.
+  const tipX = x2 - ux * sq * 0.08, tipY = y2 - uy * sq * 0.08;
+  const baseX = tipX - ux * headLen, baseY = tipY - uy * headLen;
+  const shaft = [...points.slice(0, -1), [baseX + ux * 1, baseY + uy * 1]];
+  const shaftPath = shaft.map(([x, y], i) => `${i ? 'L' : 'M'} ${x} ${y}`).join(' ');
+  const headPath = `M ${tipX} ${tipY} L ${baseX - uy * headHalf} ${baseY + ux * headHalf} L ${baseX + uy * headHalf} ${baseY - ux * headHalf} Z`;
+
+  return (
+    <Animated.View pointerEvents="none" style={[{ position: 'absolute', left: 0, top: 0, width: size, height: size, zIndex: 60 }, style]}>
+      <Svg width={size} height={size}>
+        <G opacity={0.82}>
+          <Path d={shaftPath} stroke={color} strokeWidth={sq * 0.17} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+          <Path d={headPath} fill={color} strokeLinejoin="round" stroke={color} strokeWidth={sq * 0.04} />
+        </G>
+      </Svg>
     </Animated.View>
   );
 }
@@ -305,8 +413,8 @@ function SelectedSquare({ visIdx, sq, color }: { visIdx: number | null; sq: numb
     } else {
       x.set((visIdx & 7) * sq);
       y.set((visIdx >> 3) * sq);
-      o.set(0.25);
-      o.set(withTiming(0.5, { duration: 140 }));
+      o.set(0.5);
+      o.set(withTiming(1, { duration: 140 }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visIdx, sq]);
@@ -324,7 +432,7 @@ function SelectedSquare({ visIdx, sq, color }: { visIdx: number | null; sq: numb
 
 export default function ChessBoard({
   fen = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2N2N2/PPPP1PPP/R1BQK2R w KQkq - 4 5',
-  theme = 'candy',
+  theme = 'sage',
   size = Dimensions.get('window').width - 40,
   flip = false,
   lastMove = null,
@@ -340,7 +448,7 @@ export default function ChessBoard({
   showCoords = true,
   pieceShadow = true,
 }: ChessBoardProps) {
-  const t = BOARD_THEMES[theme] || BOARD_THEMES.candy;
+  const t: BoardTheme = BOARD_THEMES[theme] ?? BOARD_THEMES.sage;
   const sq = size / 8;
 
   const grid = useMemo(() => parseFenBoard(fen), [fen]);
@@ -497,7 +605,6 @@ export default function ChessBoard({
   // ---- Static board layer (memoised so selection/drag don't re-render it) ----
   const lastKey = lastMove ? lastMove.flat().join(',') : '';
   const wrongKey = wrongSquare ? wrongSquare.join(',') : '';
-  const hintKey = hintSquare ? hintSquare.join(',') : '';
   const hintMoveKey = hintMove ? hintMove.flat().join(',') : '';
 
   const boardSvg = useMemo(() => {
@@ -509,11 +616,10 @@ export default function ChessBoard({
         const [lr, lc] = flip ? [7 - r, 7 - c] : [r, c];
         const light = (r + c) % 2 === 0;
         const last = isLast(lr, lc);
-        const fill = last ? (light ? t.lm : t.dm) : (light ? t.l : t.d);
+        const fill = last ? (light ? t.lastLight : t.lastDark) : (light ? t.light : t.dark);
         squares.push(
           <G key={`${r}-${c}`}>
             <Rect x={c * sq} y={r * sq} width={sq} height={sq} fill={fill} />
-            {last && <Rect x={c * sq} y={r * sq} width={sq} height={sq} fill={t.lm} opacity="0.6" />}
             {isWrong(lr, lc) && (
               <>
                 <Rect x={c * sq} y={r * sq} width={sq} height={sq} fill={t.error} opacity="0.6" />
@@ -521,20 +627,17 @@ export default function ChessBoard({
                   fill="none" stroke={t.error} strokeWidth="4" rx="4" />
               </>
             )}
-            {hintSquare && hintSquare[0] === lr && hintSquare[1] === lc && (
-              <Rect x={c * sq} y={r * sq} width={sq} height={sq} fill="#4ade80" opacity="0.4" />
-            )}
             {showCoords && c === 0 && (
-              <SvgText x={c * sq + 4} y={r * sq + 14} fontSize={12} fontWeight="900"
-                fontFamily='"Nunito", "SF Pro Rounded", -apple-system, sans-serif'
-                fill={light ? t.d : t.l} opacity="0.9">
+              <SvgText x={c * sq + 4} y={r * sq + 14} fontSize={12}
+                fontFamily={FONTS.black}
+                fill={light ? t.dark : t.light} opacity="0.9">
                 {flip ? (r + 1) : (8 - r)}
               </SvgText>
             )}
             {showCoords && r === 7 && (
-              <SvgText x={c * sq + sq - 10} y={r * sq + sq - 4} fontSize={12} fontWeight="900"
-                fontFamily='"Nunito", "SF Pro Rounded", -apple-system, sans-serif'
-                fill={light ? t.d : t.l} opacity="0.9">
+              <SvgText x={c * sq + sq - 10} y={r * sq + sq - 4} fontSize={12}
+                fontFamily={FONTS.black}
+                fill={light ? t.dark : t.light} opacity="0.9">
                 {flip ? 'hgfedcba'[c] : 'abcdefgh'[c]}
               </SvgText>
             )}
@@ -544,30 +647,10 @@ export default function ChessBoard({
     }
     return <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>{squares}</Svg>;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size, sq, flip, theme, showCoords, lastKey, wrongKey, hintKey]);
+  }, [size, sq, flip, theme, showCoords, lastKey, wrongKey]);
 
-  const hintArrow = useMemo(() => {
-    if (!hintMove) return null;
-    const [[fr, fc], [tr, tc]] = hintMove;
-    const v = (r: number, c: number) => (flip ? [7 - r, 7 - c] : [r, c]);
-    const [vfr, vfc] = v(fr, fc);
-    const [vtr, vtc] = v(tr, tc);
-    const x1 = vfc * sq + sq / 2, y1 = vfr * sq + sq / 2;
-    const x2 = vtc * sq + sq / 2, y2 = vtr * sq + sq / 2;
-    const angle = Math.atan2(y2 - y1, x2 - x1);
-    const head = sq * 0.3;
-    const px1 = x2 - head * Math.cos(angle - Math.PI / 6), py1 = y2 - head * Math.sin(angle - Math.PI / 6);
-    const px2 = x2 - head * Math.cos(angle + Math.PI / 6), py2 = y2 - head * Math.sin(angle + Math.PI / 6);
-    return (
-      <Svg width={size} height={size} style={{ position: 'absolute', left: 0, top: 0 }} pointerEvents="none">
-        <G opacity="0.6">
-          <Path d={`M ${x1} ${y1} L ${x2} ${y2}`} stroke="#4ade80" strokeWidth={sq * 0.15} strokeLinecap="round" />
-          <Path d={`M ${x2} ${y2} L ${px1} ${py1} L ${px2} ${py2} Z`} fill="#4ade80" />
-        </G>
-      </Svg>
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hintMoveKey, flip, sq, size]);
+  const v = (rc: [number, number]): [number, number] => (flip ? [7 - rc[0], 7 - rc[1]] : rc);
+  const hintVis = hintSquare ? toVis(hintSquare[0], hintSquare[1]) : null;
 
   const selectedVis = selected ? toVis(selected[0], selected[1]) : null;
 
@@ -575,18 +658,20 @@ export default function ChessBoard({
     <GestureDetector gesture={gesture}>
       <Animated.View
         style={[
-          { width: size, height: size, borderRadius: 8, overflow: 'hidden', backgroundColor: t.d },
+          { width: size, height: size, borderRadius: 8, overflow: 'hidden', backgroundColor: t.dark },
           IS_WEB ? ({ cursor: 'pointer', userSelect: 'none', touchAction: 'none' } as any) : null,
         ]}
       >
         {boardSvg}
 
-        <SelectedSquare visIdx={selectedVis} sq={sq} color={t.hint} />
+        <SelectedSquare visIdx={selectedVis} sq={sq} color={t.select} />
+
+        {hintVis !== null && <HintSquare key={`hint-${hintVis}`} visIdx={hintVis} sq={sq} color={t.hint} />}
 
         {legalSquares.map(([r, c]) => {
           const vis = toVis(r, c);
           const capture = !!grid[r]?.[c];
-          return <LegalMarker key={`${vis}-${capture}`} visIdx={vis} sq={sq} capture={capture} color={t.hint} />;
+          return <LegalMarker key={`${vis}-${capture}`} visIdx={vis} sq={sq} capture={capture} color={t.dot} />;
         })}
 
         <Animated.View
@@ -609,8 +694,6 @@ export default function ChessBoard({
           </Animated.View>
         )}
 
-        {hintArrow}
-
         {pieces.map(p => (
           <Piece
             key={p.id}
@@ -624,6 +707,10 @@ export default function ChessBoard({
             shadow={pieceShadow}
           />
         ))}
+
+        {hintMove && (
+          <HintArrow key={hintMoveKey} from={v(hintMove[0])} to={v(hintMove[1])} sq={sq} size={size} color={t.hint} />
+        )}
       </Animated.View>
     </GestureDetector>
   );

@@ -7,6 +7,7 @@ import os
 import wave
 
 import numpy as np
+from scipy.signal import lfilter
 
 SR = 44100
 OUT = os.path.join(os.path.dirname(__file__), '..', 'assets', 'sounds')
@@ -72,26 +73,45 @@ def write(name, sig, peak=0.8):
     print(f'{name}.wav  {len(sig) / SR * 1000:.0f} ms')
 
 
-# Wooden "tok": body resonance + contact click.
-def knock(freq, dur, body_decay, click_amt):
-    body = tone(freq, dur, body_decay, harmonics=((1, 1.0), (2.7, 0.25)), glide=0.12)
-    return mix((0, body), (0, click(dur, 0.006) * click_amt))
+def resonate(excitation, freq, decay):
+    """Two-pole resonator: rings at `freq`, fading by 1/e every `decay` seconds."""
+    r = np.exp(-1 / (decay * SR))
+    w = 2 * np.pi * freq / SR
+    return lfilter([1 - r], [1, -2 * r * np.cos(w), r * r], excitation)
+
+
+def wood(dur=0.12, pitch=1.0, modes=None, softness=0.25, seed=1):
+    """A felt-bottomed piece landing on a wooden board.
+
+    A very short, low-passed noise burst (the contact) excites a handful of
+    damped wood modes. `pitch` scales every mode; `softness` low-passes the
+    contact (higher = more muffled).
+    """
+    modes = modes or [(190, 0.028, 1.0), (470, 0.018, 0.55), (1050, 0.010, 0.3), (2400, 0.005, 0.12)]
+    local = np.random.default_rng(seed)
+    n = int(SR * dur)
+    burst = local.standard_normal(n) * np.exp(-np.arange(n) / (SR * 0.0012))
+    contact = lfilter([softness], [1, softness - 1], burst)  # one-pole low-pass
+    out = sum(g * resonate(contact, f * pitch, d) for f, d, g in modes)
+    # a hint of the contact itself so it doesn't sound like a pure tone
+    out = out / (np.max(np.abs(out)) or 1) + 0.12 * contact / (np.max(np.abs(contact)) or 1)
+    return out * env(dur, 0.0005, dur / 2.5)
 
 
 bell = ((1, 1.0), (2.0, 0.35), (3.0, 0.12), (4.2, 0.06))
 
 sounds = {
-    # Regular move: soft, warm knock.
-    'move': knock(520, 0.12, 0.035, 0.35),
-    # Capture: lower, punchier double hit.
+    # Regular move: a soft, low wooden "thock".
+    'move': wood(),
+    # Capture: the captured piece is knocked first, then the capturing piece lands, a bit harder.
     'capture': mix(
-        (0, knock(380, 0.16, 0.045, 0.6)),
-        (0.018, knock(640, 0.12, 0.03, 0.4) * 0.7),
+        (0, wood(dur=0.1, pitch=1.25, softness=0.35, seed=2) * 0.55),
+        (0.045, wood(dur=0.13, pitch=0.92, softness=0.3, seed=3)),
     ),
-    # Check: the move knock with a bright ping on top.
+    # Check: the move sound with a light, short ping on top.
     'check': mix(
-        (0, knock(520, 0.12, 0.035, 0.35)),
-        (0.01, tone(1568, 0.35, 0.09, harmonics=bell) * 0.45),
+        (0, wood()),
+        (0.02, tone(1318, 0.3, 0.07, harmonics=bell) * 0.22),
     ),
     # Wrong move: soft descending "bonk-bonk".
     'wrong': mix(
@@ -106,4 +126,4 @@ sounds = {
 }
 
 for name, sig in sounds.items():
-    write(name, sig, peak=0.55 if name in ('move', 'capture') else 0.5)
+    write(name, sig, peak=0.6 if name in ('move', 'capture', 'check') else 0.5)

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { Chess } from 'chess.js';
 import { playMoveSound, playSound, preloadSounds } from '@/lib/sounds';
 
@@ -7,13 +7,27 @@ const AUTO_PLAY_DELAY_MS = 600;
 const SOLUTION_MOVE_DELAY_MS = 500;
 // Let the move sound land before the feedback sound plays.
 const FEEDBACK_SOUND_DELAY_MS = 220;
+// How long a wrong move stays on the board before it slides back by itself.
+const TAKE_BACK_DELAY_MS = 750;
 
-export function usePuzzleEngine(fen: string, movesUci: string) {
+/** How a puzzle ended: solved with no wrong move, solved after mistakes, or solution shown. */
+export type FinishOutcome = 'clean' | 'solved' | 'failed';
+
+export function usePuzzleEngine(fen: string, movesUci: string, onFinish?: (outcome: FinishOutcome) => void) {
+  // Latest onFinish without making every callback depend on it.
+  const onFinishRef = useRef(onFinish);
+  useLayoutEffect(() => {
+    onFinishRef.current = onFinish;
+  });
   const moves = useMemo(() => movesUci.split(' '), [movesUci]);
   const [fenState, setFenState] = useState(fen);
   const gameRef = useRef(new Chess(fen));
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
-  const [status, setStatus] = useState<'playing' | 'failed' | 'wrong' | 'solved' | 'showing_solution'>('playing');
+  const [status, setStatus] = useState<'playing' | 'wrong' | 'solved' | 'showing_solution'>('playing');
+  /** Wrong moves made on this puzzle; also used to trigger the board shake. */
+  const [mistakes, setMistakes] = useState(0);
+  /** True after a wrong move, until the user finds a correct one. */
+  const [tryAgain, setTryAgain] = useState(false);
   const [wrongSquare, setWrongSquare] = useState<[number, number] | null>(null);
   const [lastMove, setLastMove] = useState<[string, string] | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
@@ -47,6 +61,8 @@ export function usePuzzleEngine(fen: string, movesUci: string) {
     setLegalMoves([]);
     setHintState(0);
     setTimeElapsed(0);
+    setMistakes(0);
+    setTryAgain(false);
     setStatus('playing');
   }
 
@@ -60,6 +76,8 @@ export function usePuzzleEngine(fen: string, movesUci: string) {
     setLegalMoves([]);
     setHintState(0);
     setTimeElapsed(0);
+    setMistakes(0);
+    setTryAgain(false);
     setStatus('playing');
   }, [fen]);
 
@@ -125,8 +143,10 @@ export function usePuzzleEngine(fen: string, movesUci: string) {
       const nextIndex = isMate ? moves.length : currentMoveIndex + 1;
       setCurrentMoveIndex(nextIndex);
       setHintState(0);
+      setTryAgain(false);
       if (nextIndex >= moves.length) {
         setStatus('solved');
+        onFinishRef.current?.(mistakes > 0 ? 'solved' : 'clean');
         setTimeout(() => playSound('solved'), FEEDBACK_SOUND_DELAY_MS);
       }
       return 'correct';
@@ -141,10 +161,24 @@ export function usePuzzleEngine(fen: string, movesUci: string) {
     setSelectedSquare(null);
     setLegalMoves([]);
     setHintState(0);
-    setStatus('failed');
-    setTimeout(() => setStatus('wrong'), 700);
+    setStatus('wrong');
+    setMistakes(m => m + 1);
+    setTryAgain(true);
+
+    // Slide the wrong move back by itself so the user can go again right away.
+    const game = gameRef.current;
+    const prev = moves[currentMoveIndex - 1];
+    setTimeout(() => {
+      if (gameRef.current !== game) return; // puzzle was reset, skipped or solved meanwhile
+      game.undo();
+      playSound('move');
+      setFenState(game.fen());
+      setLastMove(prev ? [prev.substring(0, 2), prev.substring(2, 4)] : null);
+      setWrongSquare(null);
+      setStatus('playing');
+    }, TAKE_BACK_DELAY_MS);
     return 'wrong';
-  }, [moves, currentMoveIndex, playUci]);
+  }, [moves, currentMoveIndex, playUci, mistakes]);
 
   // Called when user taps a square (click-to-move)
   const handleSquareClick = useCallback((r: number, c: number) => {
@@ -205,14 +239,10 @@ export function usePuzzleEngine(fen: string, movesUci: string) {
     return attemptMove(fromSq, toSq, [toR, toC]) !== 'illegal';
   }, [currentMoveIndex, status, moves, attemptMove]);
 
-  const retry = useCallback(() => {
-    resetGame();
-    setStatus('playing');
-  }, [resetGame]);
-
   const showSolution = useCallback(() => {
     resetGame();
     setStatus('showing_solution');
+    onFinishRef.current?.('failed');
 
     let index = 0;
     const playNext = () => {
@@ -303,7 +333,8 @@ export function usePuzzleEngine(fen: string, movesUci: string) {
     hintMove,
     handleSquareClick,
     handleUserMove,
-    retry,
+    mistakes,
+    tryAgain,
     showSolution,
     stepBackward,
     stepForward,

@@ -5,6 +5,7 @@ import Animated, {
   useSharedValue,
   withSpring,
 } from 'react-native-reanimated';
+import { FONTS } from '@/constants/fonts';
 
 const PRESS_SPRING = { mass: 0.4, damping: 14, stiffness: 320 };
 
@@ -60,6 +61,6 @@ const styles = StyleSheet.create({
   },
   text: {
     fontSize: 16,
-    fontWeight: '800',
+    fontFamily: FONTS.extrabold,
   },
 });

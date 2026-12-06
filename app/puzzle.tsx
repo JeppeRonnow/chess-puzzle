@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, SafeAreaView, Platform, Pressable } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -6,13 +6,15 @@ import ChessBoard from '@/components/ChessBoard';
 import { FontAwesome5 } from '@expo/vector-icons';
 import { AnimatedButton } from '@/components/AnimatedButton';
 import { usePuzzleEngine } from '@/hooks/usePuzzleEngine';
-import { LEVELS, dailyPuzzle, isLevelId, pickSession, type Puzzle } from '@/constants/levels';
+import { LEVELS, PuzzleDeck, ROUND_LENGTH, dailyPuzzle, isLevelId, type Puzzle } from '@/constants/levels';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
-  withSpring,
+  withSequence,
   withTiming,
 } from 'react-native-reanimated';
+import { FONTS } from '@/constants/fonts';
+import { currentStreak, playedIds, recordPuzzle, useProgress, type Outcome } from '@/lib/progress';
 
 const V3 = {
   bg: '#ffffff',
@@ -20,7 +22,8 @@ const V3 = {
   ink: '#1a1f2e',
   mute: '#6b7088',
   yellow: '#f7c948',
-  teal: '#14b8a6',
+  violet: '#6C4CF5',
+  lavender: '#efebfe',
   orange: '#f97849',
   red: '#ff5a5a',
   grayBg: '#f2f2f2',
@@ -29,52 +32,31 @@ const V3 = {
 
 type PuzzleResult = 'solved' | 'failed' | 'skipped';
 
-function WrongMoveModal({ visible, onRetry, onSolution }: any) {
-  const opacity = useSharedValue(0);
-  const translateY = useSharedValue(50);
-
-  React.useEffect(() => {
-    if (visible) {
-      opacity.value = withTiming(1, { duration: 300 });
-      translateY.value = withSpring(0, { mass: 0.5, damping: 12, stiffness: 200 });
-    } else {
-      opacity.value = withTiming(0, { duration: 200 });
-      translateY.value = withTiming(50, { duration: 200 });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible]);
-
-  const animatedStyle = useAnimatedStyle(() => ({ opacity: opacity.value, transform: [{ translateY: translateY.value }] }));
-
-  if (!visible) return null;
-
-  return (
-    <View style={styles.modalOverlay}>
-      <Animated.View style={[styles.modalContent, animatedStyle]}>
-        <View style={styles.modalIconContainer}>
-          <FontAwesome5 name="times-circle" size={48} color={V3.red} />
-        </View>
-        <Text style={styles.modalTitle}>Wrong move!</Text>
-        <Text style={styles.modalSubtitle}>That wasn&apos;t the best move. Want to try again?</Text>
-        <View style={styles.modalActions}>
-          <AnimatedButton title="Retry" onPress={onRetry} color={V3.teal} textColor="#fff" style={styles.modalBtn} borderRadius={16} />
-          <AnimatedButton title="See Solution" onPress={onSolution} color={V3.yellow} textColor={V3.ink} style={styles.modalBtn} borderRadius={16} />
-        </View>
-      </Animated.View>
-    </View>
-  );
-}
-
 export default function PuzzleScreen() {
   const params = useLocalSearchParams<{ level?: string; mode?: string }>();
   const isDaily = params.mode === 'daily';
   const level = isLevelId(params.level) ? params.level : 'beginner';
-  // Picked once per visit: a random session from the chosen level, or today's puzzle.
-  const [session] = useState<Puzzle[]>(() => (isDaily ? [dailyPuzzle()] : pickSession(level)));
+  // Levels are endless: the deck keeps dealing puzzles from the level's rating band
+  // (no repeats until you've seen them all). The daily mode is a single puzzle.
+  const [deck] = useState(() => new PuzzleDeck(level, playedIds(level)));
+  const [puzzles, setPuzzles] = useState<Puzzle[]>(() => (isDaily ? [dailyPuzzle()] : deck.draw()));
   const [currentPuzzleIndex, setCurrentPuzzleIndex] = useState(0);
-  const [results, setResults] = useState<(PuzzleResult | undefined)[]>(() => session.map(() => undefined));
-  const puzzle = session[currentPuzzleIndex];
-  const isLastPuzzle = currentPuzzleIndex >= session.length - 1;
+  const [results, setResults] = useState<(PuzzleResult | undefined)[]>([]);
+  const puzzle = puzzles[currentPuzzleIndex];
+  const isLastPuzzle = isDaily;
+  // The progress bar shows the current round of ROUND_LENGTH puzzles.
+  const roundStart = isDaily ? 0 : currentPuzzleIndex - (currentPuzzleIndex % ROUND_LENGTH);
+  const roundSize = isDaily ? 1 : ROUND_LENGTH;
+  const streak = currentStreak(useProgress());
+
+  // Saved outcome per puzzle index (so a puzzle is only recorded once) and the XP it earned.
+  const [finished, setFinished] = useState<Record<number, { outcome: Outcome; xp: number }>>({});
+  const finish = (outcome: Outcome) => {
+    if (finished[currentPuzzleIndex]) return;
+    const xp = recordPuzzle(isDaily ? 'daily' : level, puzzle.id, outcome);
+    setFinished(prev => ({ ...prev, [currentPuzzleIndex]: { outcome, xp } }));
+  };
+  const earnedXp = finished[currentPuzzleIndex]?.xp ?? 0;
 
   const {
     fen,
@@ -85,7 +67,8 @@ export default function PuzzleScreen() {
     legalMoves,
     handleSquareClick,
     handleUserMove,
-    retry,
+    mistakes,
+    tryAgain,
     showSolution,
     stepBackward,
     stepForward,
@@ -93,7 +76,7 @@ export default function PuzzleScreen() {
     hintSquare,
     hintMove,
     getHint,
-  } = usePuzzleEngine(puzzle.fen, puzzle.moves);
+  } = usePuzzleEngine(puzzle.fen, puzzle.moves, finish);
 
   const setResult = (index: number, result: PuzzleResult) =>
     setResults(prev => {
@@ -108,17 +91,26 @@ export default function PuzzleScreen() {
   const [seenStatus, setSeenStatus] = useState({ status, index: currentPuzzleIndex });
   if (seenStatus.status !== status || seenStatus.index !== currentPuzzleIndex) {
     setSeenStatus({ status, index: currentPuzzleIndex });
-    if (status === 'failed' || status === 'wrong') setResult(currentPuzzleIndex, 'failed');
+    // Wrong move or asking for the solution both count as a miss.
+    if (status === 'wrong' || status === 'showing_solution') setResult(currentPuzzleIndex, 'failed');
     else if (status === 'solved') setResult(currentPuzzleIndex, 'solved');
   }
 
   const goToNextPuzzle = () => {
-    if (isLastPuzzle) router.replace('/');
-    else setCurrentPuzzleIndex(i => i + 1);
+    if (isLastPuzzle) {
+      router.replace('/');
+      return;
+    }
+    if (currentPuzzleIndex + 1 >= puzzles.length) {
+      const more = deck.draw(); // drawn here, not inside the updater, so it runs once
+      setPuzzles(prev => [...prev, ...more]);
+    }
+    setCurrentPuzzleIndex(i => i + 1);
   };
 
   const skipPuzzle = () => {
     setResult(currentPuzzleIndex, 'skipped');
+    if (!isDaily) finish('skipped'); // skipping the daily just leaves it for later
     goToNextPuzzle();
   };
 
@@ -137,6 +129,15 @@ export default function PuzzleScreen() {
     const s = secs % 60;
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
+
+  // A quick sideways shake of the board on every wrong move.
+  const shakeX = useSharedValue(0);
+  useEffect(() => {
+    if (mistakes === 0) return;
+    const t = (to: number) => withTiming(to, { duration: 55 });
+    shakeX.set(withSequence(t(-9), t(8), t(-6), t(4), t(0)));
+  }, [mistakes, shakeX]);
+  const shakeStyle = useAnimatedStyle(() => ({ transform: [{ translateX: shakeX.get() }] }));
 
   const isUserBlack = puzzle.fen.split(' ')[1] === 'w';
   const currentTurnText = fen.split(' ')[1] === 'w' ? 'White to move' : 'Black to move';
@@ -157,24 +158,25 @@ export default function PuzzleScreen() {
               {isDaily ? 'DAILY' : LEVELS[level].title.toUpperCase()} • {puzzle.rating}
             </Text>
             <Text style={styles.titleText}>
-              {isDaily ? 'Mate in 3' : `Puzzle ${currentPuzzleIndex + 1} of ${session.length}`}
+              {isDaily ? 'Mate in 3' : `Puzzle ${currentPuzzleIndex + 1}`}
             </Text>
           </View>
 
           <View style={styles.streakBadge}>
             <Text style={styles.streakEmoji}>🔥</Text>
-            <Text style={styles.streakText}>12</Text>
+            <Text style={styles.streakText}>{streak}</Text>
           </View>
         </View>
 
         {/* Progress Bar */}
         <View style={styles.progressContainer}>
-          {session.map((_, i) => {
+          {Array.from({ length: roundSize }, (_, k) => {
+            const i = roundStart + k;
             const result = results[i];
             let segmentColor = V3.grayBg;
             if (result === 'failed') segmentColor = V3.red;
             else if (result === 'skipped') segmentColor = V3.orange;
-            else if (result === 'solved') segmentColor = V3.teal;
+            else if (result === 'solved') segmentColor = V3.violet;
             else if (i === currentPuzzleIndex) segmentColor = V3.yellow;
 
             return (
@@ -195,18 +197,33 @@ export default function PuzzleScreen() {
             <FontAwesome5 name="stopwatch" size={14} color={V3.ink} />
             <Text style={styles.timerText}>{formatTime(timeElapsed)}</Text>
           </View>
-          <View style={styles.turnPill}>
-            <FontAwesome5 name="arrow-down" size={12} color="#ffffff" />
-            <Text style={styles.turnText}>{currentTurnText}</Text>
-          </View>
+          {status === 'solved' ? (
+            <View style={[styles.turnPill, styles.solvedPill]}>
+              <FontAwesome5 name="check" size={12} color="#ffffff" />
+              <Text style={styles.turnText}>
+                {finished[currentPuzzleIndex]?.outcome === 'failed' ? 'Solution' : 'Solved'}
+                {earnedXp > 0 ? ` · +${earnedXp} XP` : ''}
+              </Text>
+            </View>
+          ) : tryAgain ? (
+            <View style={[styles.turnPill, styles.tryAgainPill]}>
+              <FontAwesome5 name="redo" size={12} color="#ffffff" />
+              <Text style={styles.turnText}>Not that one, try again</Text>
+            </View>
+          ) : (
+            <View style={styles.turnPill}>
+              <FontAwesome5 name="arrow-down" size={12} color="#ffffff" />
+              <Text style={styles.turnText}>{currentTurnText}</Text>
+            </View>
+          )}
         </View>
 
         {/* Board Container */}
-        <View style={styles.boardWrapper}>
+        <Animated.View style={[styles.boardWrapper, shakeStyle]}>
           <ChessBoard
             key={currentPuzzleIndex}
             fen={fen}
-            theme="candy"
+            theme="sage"
             flip={isUserBlack}
             playerColor={isUserBlack ? 'b' : 'w'}
             interactive={status === 'playing'}
@@ -219,52 +236,29 @@ export default function PuzzleScreen() {
             hintSquare={hintSquare}
             hintMove={hintMove}
           />
-        </View>
+        </Animated.View>
 
         {/* Bottom Actions */}
         <View style={styles.bottomActions}>
           {status === 'solved' ? (
-            <View style={styles.solvedContainer}>
-              <View style={styles.navRow}>
-                <View style={styles.actionBtnWrapper}>
-                  <AnimatedButton
-                    onPress={stepBackward}
-                    color={V3.teal}
-                    style={styles.actionBtn}
-                    borderRadius={16}
-                  >
-                    <View style={styles.btnContent}>
-                      <FontAwesome5 name="backward" size={16} color="#ffffff" style={styles.btnIcon} />
-                      <Text style={[styles.btnText, { color: '#ffffff' }]}>Back</Text>
-                    </View>
-                  </AnimatedButton>
-                </View>
-                
-                <View style={styles.actionBtnWrapper}>
-                  <AnimatedButton
-                    onPress={stepForward}
-                    color={V3.teal}
-                    style={styles.actionBtn}
-                    borderRadius={16}
-                  >
-                    <View style={styles.btnContent}>
-                      <Text style={[styles.btnText, { color: '#ffffff' }]}>Next</Text>
-                      <FontAwesome5 name="forward" size={16} color="#ffffff" style={styles.btnIcon} />
-                    </View>
-                  </AnimatedButton>
-                </View>
+            <View style={styles.navRow}>
+              <View style={styles.actionBtnWrapper}>
+                <AnimatedButton onPress={stepBackward} color={V3.violet} style={styles.actionBtn} borderRadius={16}>
+                  <FontAwesome5 name="step-backward" size={18} color="#ffffff" accessibilityLabel="Previous move" />
+                </AnimatedButton>
+              </View>
+
+              <View style={styles.actionBtnWrapper}>
+                <AnimatedButton onPress={stepForward} color={V3.violet} style={styles.actionBtn} borderRadius={16}>
+                  <FontAwesome5 name="step-forward" size={18} color="#ffffff" accessibilityLabel="Next move" />
+                </AnimatedButton>
               </View>
 
               <View style={styles.nextPuzzleWrapper}>
-                <AnimatedButton
-                  onPress={goToNextPuzzle}
-                  color={V3.yellow}
-                  style={styles.actionBtn}
-                  borderRadius={16}
-                >
+                <AnimatedButton onPress={goToNextPuzzle} color={V3.yellow} style={styles.actionBtn} borderRadius={16}>
                   <View style={styles.btnContent}>
                     <Text style={[styles.btnText, { color: V3.ink, fontSize: 18 }]}>
-                      {!isLastPuzzle ? 'Next Puzzle' : isDaily ? 'Done' : 'Finish Session'}
+                      {isDaily ? 'Done' : 'Next Puzzle'}
                     </Text>
                     <FontAwesome5 name="arrow-right" size={16} color={V3.ink} style={styles.btnIcon} />
                   </View>
@@ -290,13 +284,13 @@ export default function PuzzleScreen() {
               <View style={styles.actionBtnWrapper}>
                 <AnimatedButton
                   onPress={skipPuzzle}
-                  color={V3.orange}
+                  color={V3.lavender}
                   style={styles.actionBtn}
                   borderRadius={16}
                 >
                   <View style={styles.btnContent}>
-                    <FontAwesome5 name="forward" size={16} color="#ffffff" style={styles.btnIcon} />
-                    <Text style={[styles.btnText, { color: '#ffffff' }]}>Skip</Text>
+                    <FontAwesome5 name="forward" size={16} color={V3.violet} style={styles.btnIcon} />
+                    <Text style={[styles.btnText, { color: V3.violet }]}>Skip</Text>
                   </View>
                 </AnimatedButton>
               </View>
@@ -317,9 +311,6 @@ export default function PuzzleScreen() {
             </View>
           )}
         </View>
-
-        {/* Wrong Move Modal */}
-        <WrongMoveModal visible={status === 'wrong'} onRetry={retry} onSolution={showSolution} />
 
       </View>
     </SafeAreaView>
@@ -356,14 +347,14 @@ const styles = StyleSheet.create({
   },
   levelLabel: {
     fontSize: 11,
-    fontWeight: '800',
+    fontFamily: FONTS.extrabold,
     color: V3.mute,
     letterSpacing: 1.5,
     marginBottom: 2,
   },
   titleText: {
     fontSize: 22,
-    fontWeight: '900',
+    fontFamily: FONTS.black,
     color: V3.ink,
   },
   streakBadge: {
@@ -380,7 +371,7 @@ const styles = StyleSheet.create({
   },
   streakText: {
     fontSize: 14,
-    fontWeight: '900',
+    fontFamily: FONTS.black,
     color: V3.ink,
   },
   progressContainer: {
@@ -413,7 +404,7 @@ const styles = StyleSheet.create({
   },
   timerText: {
     fontSize: 15,
-    fontWeight: '800',
+    fontFamily: FONTS.extrabold,
     color: V3.ink,
   },
   turnPill: {
@@ -425,9 +416,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     borderRadius: 999,
   },
+  solvedPill: {
+    backgroundColor: V3.violet,
+  },
+  tryAgainPill: {
+    backgroundColor: V3.red,
+  },
   turnText: {
     fontSize: 15,
-    fontWeight: '700',
+    fontFamily: FONTS.bold,
     color: '#ffffff',
   },
   boardWrapper: {
@@ -445,10 +442,6 @@ const styles = StyleSheet.create({
     paddingBottom: 40,
     paddingTop: 10,
   },
-  solvedContainer: {
-    width: '100%',
-    gap: 12,
-  },
   navRow: {
     width: '100%',
     flexDirection: 'row',
@@ -461,7 +454,7 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   nextPuzzleWrapper: {
-    width: '100%',
+    flex: 2.4,
     height: 72,
   },
   actionBtn: {
@@ -478,7 +471,7 @@ const styles = StyleSheet.create({
   },
   btnText: {
     fontSize: 16,
-    fontWeight: '900',
+    fontFamily: FONTS.black,
   },
   solveBtnBorder: {
     borderWidth: 2,
@@ -500,54 +493,7 @@ const styles = StyleSheet.create({
   adText: {
     color: '#ffffff',
     fontSize: 10,
-    fontWeight: '900',
+    fontFamily: FONTS.black,
     letterSpacing: 0.5,
-  },
-  // Modal Styles
-  modalOverlay: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(26, 23, 48, 0.4)',
-    justifyContent: 'flex-end',
-    zIndex: 100,
-  },
-  modalContent: {
-    backgroundColor: '#ffffff',
-    borderTopLeftRadius: 32,
-    borderTopRightRadius: 32,
-    padding: 32,
-    alignItems: 'center',
-    boxShadow: '0px -6px 30px rgba(26,23,48,0.10), 0px -1px 3px rgba(26,23,48,0.05)',
-  },
-  modalIconContainer: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: 'rgba(255, 90, 90, 0.1)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 20,
-  },
-  modalTitle: {
-    fontSize: 28,
-    fontWeight: '900',
-    color: V3.ink,
-    marginBottom: 8,
-  },
-  modalSubtitle: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: V3.mute,
-    textAlign: 'center',
-    marginBottom: 24,
-    lineHeight: 22,
-  },
-  modalActions: {
-    flexDirection: 'row',
-    gap: 12,
-    width: '100%',
-  },
-  modalBtn: {
-    flex: 1,
-    height: 56,
   },
 });
