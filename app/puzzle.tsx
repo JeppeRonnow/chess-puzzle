@@ -14,7 +14,22 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { FONTS } from '@/constants/fonts';
-import { currentStreak, playedIds, recordPuzzle, useProgress, type Outcome } from '@/lib/progress';
+import {
+  AD_HINTS,
+  AD_LIVES,
+  MAX_LIVES,
+  addHints,
+  addLives,
+  hintsLeft,
+  livesNow,
+  loseLife,
+  playedIds,
+  recordPuzzle,
+  spendHint,
+  useProgress,
+  type Outcome,
+} from '@/lib/progress';
+import { showRewardedAd } from '@/lib/ads';
 
 const V3 = {
   bg: '#ffffff',
@@ -32,6 +47,24 @@ const V3 = {
 
 type PuzzleResult = 'solved' | 'failed' | 'skipped';
 
+/** Current time, ticking every second while `active` (for the life refill countdown). */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
+function formatCountdown(ms: number): string {
+  const total = Math.ceil(ms / 1000);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
 export default function PuzzleScreen() {
   const params = useLocalSearchParams<{ level?: string; mode?: string }>();
   const isDaily = params.mode === 'daily';
@@ -47,7 +80,10 @@ export default function PuzzleScreen() {
   // The progress bar shows the current round of ROUND_LENGTH puzzles.
   const roundStart = isDaily ? 0 : currentPuzzleIndex - (currentPuzzleIndex % ROUND_LENGTH);
   const roundSize = isDaily ? 1 : ROUND_LENGTH;
-  const streak = currentStreak(useProgress());
+  const progress = useProgress();
+  const now = useNow(progress.lives.count < MAX_LIVES);
+  const { lives, nextInMs } = livesNow(progress, now);
+  const hints = hintsLeft(progress);
 
   // Saved outcome per puzzle index (so a puzzle is only recorded once) and the XP it earned.
   const [finished, setFinished] = useState<Record<number, { outcome: Outcome; xp: number }>>({});
@@ -76,7 +112,27 @@ export default function PuzzleScreen() {
     hintSquare,
     hintMove,
     getHint,
-  } = usePuzzleEngine(puzzle.fen, puzzle.moves, finish);
+    canHint,
+    hintShown,
+  } = usePuzzleEngine(puzzle.fen, puzzle.moves, { onFinish: finish, onMistake: loseLife });
+
+  // Out of lives: the board locks until a life refills or the user watches an ad.
+  const outOfLives = lives === 0 && (status === 'playing' || status === 'wrong');
+
+  const onHint = async () => {
+    if (!canHint) return;
+    if (hintShown || spendHint()) {
+      getHint(); // the second press on the same move (the arrow) is free
+      return;
+    }
+    if (!(await showRewardedAd())) return;
+    addHints(AD_HINTS);
+    if (spendHint()) getHint();
+  };
+
+  const watchAdForLives = async () => {
+    if (await showRewardedAd()) addLives(AD_LIVES);
+  };
 
   const setResult = (index: number, result: PuzzleResult) =>
     setResults(prev => {
@@ -162,9 +218,9 @@ export default function PuzzleScreen() {
             </Text>
           </View>
 
-          <View style={styles.streakBadge}>
-            <Text style={styles.streakEmoji}>🔥</Text>
-            <Text style={styles.streakText}>{streak}</Text>
+          <View style={[styles.streakBadge, styles.livesBadge, lives === 0 && styles.livesEmpty]}>
+            <Text style={styles.streakEmoji}>❤️</Text>
+            <Text style={styles.streakText}>{lives}</Text>
           </View>
         </View>
 
@@ -226,12 +282,13 @@ export default function PuzzleScreen() {
             theme="sage"
             flip={isUserBlack}
             playerColor={isUserBlack ? 'b' : 'w'}
-            interactive={status === 'playing'}
+            interactive={status === 'playing' && !outOfLives}
             lastMove={lastMoveCoords}
             selected={selectedSquare}
             legalSquares={legalMoves}
-            onSquareClick={handleSquareClick}
-            onPieceDrop={handleUserMove}
+            // `interactive` only stops dragging; taps need blocking too while out of lives.
+            onSquareClick={outOfLives ? undefined : handleSquareClick}
+            onPieceDrop={outOfLives ? undefined : handleUserMove}
             wrongSquare={wrongCoords}
             hintSquare={hintSquare}
             hintMove={hintMove}
@@ -265,18 +322,45 @@ export default function PuzzleScreen() {
                 </AnimatedButton>
               </View>
             </View>
+          ) : outOfLives ? (
+            <View style={styles.navRow}>
+              <View style={styles.outOfLivesInfo}>
+                <Text style={styles.outOfLivesTitle}>Out of lives</Text>
+                <Text style={styles.outOfLivesSub}>
+                  {nextInMs !== null ? `Next ❤️ in ${formatCountdown(nextInMs)}` : 'Refilling…'}
+                </Text>
+              </View>
+              <View style={styles.nextPuzzleWrapper}>
+                <AnimatedButton onPress={watchAdForLives} color={V3.violet} style={styles.actionBtn} borderRadius={16}>
+                  <View style={styles.btnContent}>
+                    <FontAwesome5 name="play-circle" size={16} color="#ffffff" solid style={styles.btnIcon} />
+                    <Text style={[styles.btnText, { color: '#ffffff' }]}>Watch ad · +{AD_LIVES} ❤️</Text>
+                  </View>
+                </AnimatedButton>
+              </View>
+            </View>
           ) : (
             <View style={styles.navRow}>
               <View style={styles.actionBtnWrapper}>
                 <AnimatedButton
-                  onPress={getHint}
+                  onPress={onHint}
                   color={V3.yellow}
                   style={styles.actionBtn}
                   borderRadius={16}
                 >
                   <View style={styles.btnContent}>
-                    <FontAwesome5 name="lightbulb" size={16} color={V3.ink} solid style={styles.btnIcon} />
+                    <FontAwesome5
+                      name={hints > 0 || hintShown ? 'lightbulb' : 'play-circle'}
+                      size={16}
+                      color={V3.ink}
+                      solid
+                      style={styles.btnIcon}
+                    />
                     <Text style={[styles.btnText, { color: V3.ink }]}>Hint</Text>
+                    {/* Hints left today; at zero the button plays an ad for more. */}
+                    <View style={styles.countPill}>
+                      <Text style={styles.countText}>{hints > 0 ? hints : 'Ad'}</Text>
+                    </View>
                   </View>
                 </AnimatedButton>
               </View>
@@ -365,6 +449,42 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 999,
+  },
+  livesBadge: {
+    backgroundColor: '#ffe3e3',
+  },
+  livesEmpty: {
+    opacity: 0.55,
+  },
+  countPill: {
+    minWidth: 20,
+    height: 20,
+    paddingHorizontal: 5,
+    borderRadius: 10,
+    backgroundColor: 'rgba(26,31,46,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  countText: {
+    fontSize: 11,
+    fontFamily: FONTS.black,
+    color: V3.ink,
+  },
+  outOfLivesInfo: {
+    flex: 1.4,
+    height: 72,
+    justifyContent: 'center',
+  },
+  outOfLivesTitle: {
+    fontSize: 18,
+    fontFamily: FONTS.black,
+    color: V3.ink,
+  },
+  outOfLivesSub: {
+    fontSize: 14,
+    fontFamily: FONTS.bold,
+    color: V3.mute,
+    marginTop: 2,
   },
   streakEmoji: {
     fontSize: 14,

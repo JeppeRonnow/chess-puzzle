@@ -10,6 +10,7 @@ import { useEffect, useState } from 'react';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { FONT_SOURCES } from '@/constants/fonts';
 import { loadProgress } from '@/lib/progress';
+import { PlaceholderAd } from '@/components/PlaceholderAd';
 
 // Keep the splash screen up until fonts and saved progress are ready, so nothing flashes.
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -42,6 +43,7 @@ export default function RootLayout() {
           <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
         </Stack>
         <StatusBar style="auto" />
+        <PlaceholderAd />
       </ThemeProvider>
     </GestureHandlerRootView>
   );

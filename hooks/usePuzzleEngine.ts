@@ -13,11 +13,18 @@ const TAKE_BACK_DELAY_MS = 750;
 /** How a puzzle ended: solved with no wrong move, solved after mistakes, or solution shown. */
 export type FinishOutcome = 'clean' | 'solved' | 'failed';
 
-export function usePuzzleEngine(fen: string, movesUci: string, onFinish?: (outcome: FinishOutcome) => void) {
-  // Latest onFinish without making every callback depend on it.
-  const onFinishRef = useRef(onFinish);
+export type PuzzleEvents = {
+  /** The puzzle ended (once per attempt). */
+  onFinish?: (outcome: FinishOutcome) => void;
+  /** The user played a wrong move. */
+  onMistake?: () => void;
+};
+
+export function usePuzzleEngine(fen: string, movesUci: string, events: PuzzleEvents = {}) {
+  // Latest callbacks without making every handler depend on them.
+  const eventsRef = useRef(events);
   useLayoutEffect(() => {
-    onFinishRef.current = onFinish;
+    eventsRef.current = events;
   });
   const moves = useMemo(() => movesUci.split(' '), [movesUci]);
   const [fenState, setFenState] = useState(fen);
@@ -146,7 +153,7 @@ export function usePuzzleEngine(fen: string, movesUci: string, onFinish?: (outco
       setTryAgain(false);
       if (nextIndex >= moves.length) {
         setStatus('solved');
-        onFinishRef.current?.(mistakes > 0 ? 'solved' : 'clean');
+        eventsRef.current.onFinish?.(mistakes > 0 ? 'solved' : 'clean');
         setTimeout(() => playSound('solved'), FEEDBACK_SOUND_DELAY_MS);
       }
       return 'correct';
@@ -156,6 +163,7 @@ export function usePuzzleEngine(fen: string, movesUci: string, onFinish?: (outco
     const wrongMove = gameRef.current.move({ from: fromSq, to: toSq, promotion: 'q' });
     playMoveSound(wrongMove, gameRef.current.inCheck());
     setTimeout(() => playSound('wrong'), FEEDBACK_SOUND_DELAY_MS);
+    eventsRef.current.onMistake?.();
     setFenState(gameRef.current.fen());
     setWrongSquare(wrongCoords);
     setSelectedSquare(null);
@@ -242,7 +250,7 @@ export function usePuzzleEngine(fen: string, movesUci: string, onFinish?: (outco
   const showSolution = useCallback(() => {
     resetGame();
     setStatus('showing_solution');
-    onFinishRef.current?.('failed');
+    eventsRef.current.onFinish?.('failed');
 
     let index = 0;
     const playNext = () => {
@@ -339,5 +347,9 @@ export function usePuzzleEngine(fen: string, movesUci: string, onFinish?: (outco
     stepBackward,
     stepForward,
     getHint,
+    /** A hint can be shown now (the user's turn, puzzle in progress). */
+    canHint: status === 'playing' && currentMoveIndex < moves.length && currentMoveIndex % 2 === 1,
+    /** A hint is already showing for this move (asking again reveals the arrow for free). */
+    hintShown: hintState > 0,
   };
 }
